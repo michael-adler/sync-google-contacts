@@ -39,6 +39,7 @@ import textwrap
 import time
 
 from googleapiclient.discovery import build
+from googleapiclient.errors import HttpError
 from google.auth.exceptions import TransportError
 from google.auth.transport.requests import Request
 from google.oauth2.credentials import Credentials
@@ -66,6 +67,13 @@ GROUP_FIELDS = 'metadata,groupType,memberCount,name,clientData'
 
 # Retries after a transient network or server error, with exponential backoff
 NUM_RETRIES = 3
+
+# Seconds between writes to the server. The Google API will fail with too high
+# a request rate.
+WRITE_INTERVAL = 1
+# Seconds to wait after the server reports too high a request rate, doubled on
+# each retry
+RATE_LIMIT_DELAY = 15
 
 enableUpdates = True
 debug = 0
@@ -130,6 +138,27 @@ def RefreshCredentials(creds):
             if debug:
                 print('Retrying token refresh after: {0}'.format(e))
             time.sleep(random.random() * 2 ** (retry + 1))
+
+##
+## ExecuteWrite --
+##     Execute a request that changes server state, limiting the request rate.
+##
+##     Set is_create when the request creates an object. If only the response
+##     was lost then a retry would create a duplicate, so creation is retried
+##     only when the server rejected the request for exceeding the rate limit.
+##
+def ExecuteWrite(request, is_create = False):
+    for retry in range(NUM_RETRIES + 1):
+        time.sleep(WRITE_INTERVAL)
+        try:
+            return request.execute(num_retries=0 if is_create else NUM_RETRIES)
+        except HttpError as e:
+            if e.resp.status != 429 or retry == NUM_RETRIES:
+                raise
+            delay = RATE_LIMIT_DELAY * 2 ** retry
+            if debug:
+                print('Rate limit exceeded. Retrying in {0} seconds.'.format(delay))
+            time.sleep(delay)
 
 
 ################################################################################
@@ -275,12 +304,12 @@ class UserContacts(object):
                                                                             ContactGetPrintName(person),
                                                                             user))
                     if enableUpdates:
-                        person = self.people.updateContact(
+                        person = ExecuteWrite(self.people.updateContact(
                             resourceName = person['resourceName'],
                             body = person,
                             personFields = PERSON_FIELDS,
                             sources='READ_SOURCE_TYPE_CONTACT',
-                            updatePersonFields = 'clientData').execute(num_retries=NUM_RETRIES)
+                            updatePersonFields = 'clientData'))
 
                 self.__contacts[uid_obj['value']] = person
 
@@ -314,12 +343,12 @@ class UserContacts(object):
     def ContactAssignUID(self, person, uid):
         EntryAddUID(person, uid)
         if enableUpdates:
-            person = self.people.updateContact(
+            person = ExecuteWrite(self.people.updateContact(
                 resourceName = person['resourceName'],
                 body = person,
                 personFields = PERSON_FIELDS,
                 sources='READ_SOURCE_TYPE_CONTACT',
-                updatePersonFields = 'clientData').execute(num_retries=NUM_RETRIES)
+                updatePersonFields = 'clientData'))
 
         self.__contacts[uid] = person
 
@@ -329,12 +358,10 @@ class UserContacts(object):
     ##
     def ContactAdd(self, entry):
         if enableUpdates:
-             # No retries: if only the response was lost, a retry would
-             # create a duplicate.
-             entry = self.people.createContact(
+             entry = ExecuteWrite(self.people.createContact(
                  body = entry,
                  personFields = PERSON_FIELDS,
-                 sources='READ_SOURCE_TYPE_CONTACT').execute()
+                 sources='READ_SOURCE_TYPE_CONTACT'), is_create = True)
         else:
              # Placeholders for the tags the server would have assigned
              entry['resourceName'] = 'people/' + ContactGetUID(entry)
@@ -349,16 +376,12 @@ class UserContacts(object):
     ##
     def ContactUpdate(self, entry):
         if enableUpdates:
-             # Update the server. Impose a delay because the Google
-             # API will fail with too high a request rate.
-             time.sleep(1)
-
-             entry = self.people.updateContact(
+             entry = ExecuteWrite(self.people.updateContact(
                  resourceName = entry['resourceName'],
                  body = entry,
                  personFields = PERSON_FIELDS,
                  sources='READ_SOURCE_TYPE_CONTACT',
-                 updatePersonFields = PERSON_FIELDS_UPDATE).execute(num_retries=NUM_RETRIES)
+                 updatePersonFields = PERSON_FIELDS_UPDATE))
 
         self.__contacts[ContactGetUID(entry)] = entry
         return entry
@@ -370,8 +393,8 @@ class UserContacts(object):
     def ContactDelete(self, entry):
         del self.__contacts[ContactGetUID(entry)]
         if enableUpdates:
-             entry = self.people.deleteContact(
-                 resourceName = entry['resourceName']).execute(num_retries=NUM_RETRIES)
+             ExecuteWrite(self.people.deleteContact(
+                 resourceName = entry['resourceName']))
 
     ##
     ## ContactIterItems --
@@ -429,8 +452,9 @@ class UserContacts(object):
             upd['readGroupFields'] = GROUP_FIELDS
             upd['updateGroupFields'] = 'clientData'
             self.__groups[rsrc_name] = \
-                self.__service.contactGroups().update(resourceName = group['resourceName'],
-                                                      body = upd).execute(num_retries=NUM_RETRIES)
+                ExecuteWrite(self.__service.contactGroups().update(
+                    resourceName = group['resourceName'],
+                    body = upd))
 
     ##
     ## GroupRename --
@@ -452,8 +476,9 @@ class UserContacts(object):
             upd['readGroupFields'] = GROUP_FIELDS
             upd['updateGroupFields'] = 'name'
             self.__groups[rsrc_name] = \
-                self.__service.contactGroups().update(resourceName = group['resourceName'],
-                                                      body = upd).execute(num_retries=NUM_RETRIES)
+                ExecuteWrite(self.__service.contactGroups().update(
+                    resourceName = group['resourceName'],
+                    body = upd))
 
     ##
     ## GroupAdd --
@@ -469,10 +494,9 @@ class UserContacts(object):
             group['resourceName'] = 'contactGroups/' + uid
             self.__groups[group['resourceName']] = group
         else:
-            # No retries, for the same reason as ContactAdd().
-            group = self.__service.contactGroups().create(
+            group = ExecuteWrite(self.__service.contactGroups().create(
                 body={'contactGroup': group,
-                      'readGroupFields': GROUP_FIELDS}).execute()
+                      'readGroupFields': GROUP_FIELDS}), is_create = True)
             self.__groups[group['resourceName']] = group
 
     ##
