@@ -75,6 +75,11 @@ WRITE_INTERVAL = 1
 # each retry
 RATE_LIMIT_DELAY = 15
 
+# Stop when more than this many contacts, and more than this fraction of an
+# account's contacts, appear to have been deleted from it since the last run.
+MAX_DELETES = 5
+MAX_DELETE_FRACTION = 0.1
+
 enableUpdates = True
 debug = 0
 
@@ -900,7 +905,7 @@ def contact_tracking_log(name, user, is_private, modified, person):
 ## MergeContacts --
 ##     Combine contacts from all users.
 ##
-def MergeContacts(users, contacts, pvtGroups):
+def MergeContacts(users, contacts, pvtGroups, allow_deletes = False):
     global groupIDtoGroup
 
     ##
@@ -908,6 +913,9 @@ def MergeContacts(users, contacts, pvtGroups):
     ## to detect user changes to contacts.
     ##
     prev_state = [LoadPrevContactState(users[i]) for i in range(len(users))]
+
+    if not allow_deletes:
+        CheckDeletedContacts(users, contacts, prev_state, pvtGroups)
 
     ##
     ## Delete other accounts' copies of private contacts. This must come before
@@ -1038,6 +1046,35 @@ def ContactIsDeleted(user_contacts, prev_state, uid):
     return (uid in prev_state and
             not user_contacts.GetContact(uid) and
             not user_contacts.ContactIsIgnored(uid))
+
+
+##
+## CheckDeletedContacts --
+##     Exit if an unexpectedly large number of contacts are missing from an
+##     account. They would be deleted from all other accounts, but the cause may
+##     be a failure to load the contacts or a login to the wrong account.
+##
+def CheckDeletedContacts(users, contacts, prev_state, pvtGroups):
+    # Private contacts are expected to be missing from other accounts
+    pvt_uids = set(uid for c in contacts for uid, person in c.ContactIterItems()
+                   if ContactIsPrivate(person, pvtGroups))
+
+    for i in range(len(users)):
+        # Only contacts that remain in some account would be deleted
+        n_deleted = sum(1 for uid in prev_state[i]
+                        if uid not in pvt_uids and
+                        ContactIsDeleted(contacts[i], prev_state[i], uid) and
+                        any(c.GetContact(uid) for c in contacts))
+        all_missing = not any(contacts[i].GetContact(uid) for uid in prev_state[i])
+
+        if ((n_deleted and all_missing) or
+            n_deleted > max(MAX_DELETES, MAX_DELETE_FRACTION * len(prev_state[i]))):
+            msg = '{0} of {1} contacts are missing from {2} and would be deleted from all accounts.'.format(
+                n_deleted, len(prev_state[i]), users[i])
+            if enableUpdates:
+                sys.exit(msg + ' No contacts were synchronized. ' +
+                         'If this is expected, use --allow-deletes.')
+            print('Warning: ' + msg + ' Without --dry-run, this requires --allow-deletes.')
 
 
 ##
@@ -1193,6 +1230,10 @@ def main():
     parser.add_argument('--adding-new-account', action='store_true',
                         help='Adding a new account not previously synchronized.')
 
+    parser.add_argument('--allow-deletes', action='store_true',
+                        help='Synchronize even if a large number of contacts were deleted from ' +
+                             'an account. They will be deleted from all accounts.')
+
     parser.add_argument('--dry-run', action='store_true',
                         help='Prevents writes to the Google servers.')
 
@@ -1255,7 +1296,7 @@ def main():
         AddUids(contacts, pvt_groups)
 
     ## Merge contacts across all users
-    MergeContacts(users, contacts, pvt_groups)
+    MergeContacts(users, contacts, pvt_groups, flags.allow_deletes)
 
 if __name__ == '__main__':
     main()
