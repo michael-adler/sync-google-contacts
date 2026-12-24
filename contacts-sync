@@ -72,6 +72,28 @@ debug = 0
 
 ################################################################################
 #
+# File access
+#
+################################################################################
+
+##
+## OpenPrivate --
+##     Open a file for writing that only the current user may access. Also
+##     restricts the permissions of a file that already exists.
+##
+def OpenPrivate(fn, mode):
+    f = open(fn, mode, opener=lambda path, flags: os.open(path, flags, 0o600))
+    try:
+        # Before anything is written
+        os.fchmod(f.fileno(), 0o600)
+    except OSError:
+        f.close()
+        raise
+    return f
+
+
+################################################################################
+#
 # Network robustness
 #
 ################################################################################
@@ -151,7 +173,7 @@ class UserContacts(object):
             if creds and creds.expired and creds.refresh_token:
                 RefreshCredentials(creds)
                 # Save the credentials for the next run
-                with open(token_fn, 'w') as token:
+                with OpenPrivate(token_fn, 'w') as token:
                     token.write(creds.to_json())
             else:
                 print('Need new token for ' + user + ':')
@@ -163,7 +185,7 @@ class UserContacts(object):
                                               port=_oauth_local_port(),
                                               open_browser=False)
                 # Save the credentials for the next run
-                with open(token_fn, 'w') as token:
+                with OpenPrivate(token_fn, 'w') as token:
                     token.write(creds.to_json())
 
         self.__service = build('people', 'v1', credentials=creds)
@@ -815,14 +837,18 @@ def make_safe_filename(s):
 def contact_tracking_log(name, user, is_private, modified, person):
     dirpath = '/tmp/contact-tracking'
     try:
-        if not os.path.isdir(dirpath):
-            os.makedirs(dirpath, exist_ok=True)
-    except Exception:
-        # If we cannot create the directory, don't raise an exception
+        # Logs hold personal data. Only the current user may access them. The
+        # chmod fails if another user owns the directory.
+        os.makedirs(dirpath, mode=0o700, exist_ok=True)
+        if os.path.islink(dirpath):
+            return
+        os.chmod(dirpath, 0o700)
+    except OSError:
+        # If we cannot create a private directory, don't raise an exception
         return
 
     logpath = os.path.join(dirpath, make_safe_filename(name) + '.log')
-    with open(logpath, 'a') as f:
+    with OpenPrivate(logpath, 'a') as f:
         f.write(f">> {datetime.datetime.now()} <<\n")
         meta_str = f" in {user}"
         if is_private:
