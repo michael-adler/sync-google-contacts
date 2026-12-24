@@ -16,7 +16,8 @@ duplication everywhere.  See the synchronize all contacts section below.
 
 Name each account with a --user switch.  The name is only a label.  The first
 time a name is used, the script asks you to log in to the corresponding Google
-account and saves an access token for it in ~/.google/authdata.
+account and saves an access token for it in ~/.google/authdata.  Each name must
+be logged in to a different account.  The script stops if two are the same.
 
 OAuth login notes:
 

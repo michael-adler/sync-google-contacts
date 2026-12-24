@@ -106,6 +106,14 @@ def OpenPrivate(fn, mode):
     return f
 
 
+##
+## CredentialsFileName --
+##     Path of the file holding a user's saved access token.
+##
+def CredentialsFileName(user):
+    return os.path.expanduser('~') + '/.google/authdata/contacts-credentials-' + user + '.json'
+
+
 ################################################################################
 #
 # Network robustness
@@ -195,7 +203,7 @@ class UserContacts(object):
 
         # Try to read existing credentials
         user_dir = os.path.expanduser('~')
-        token_fn = user_dir + '/.google/authdata/contacts-credentials-' + user + '.json'
+        token_fn = CredentialsFileName(user)
 
         creds = None
         # The file token.json stores the user's access and refresh tokens, and is
@@ -244,6 +252,8 @@ class UserContacts(object):
         self.nouids = []
         # UIDs of contacts that exist on the server but aren't synchronized
         self.__ignored_uids = set()
+        # Server names of all contacts, including those not synchronized
+        self.resource_names = set()
 
         req = self.people.connections().list(
                 resourceName='people/me',
@@ -259,6 +269,8 @@ class UserContacts(object):
 
             connections = resp.get('connections', [])
             for person in connections:
+                self.resource_names.add(person['resourceName'])
+
                 # Ignore contacts not belonging to any group or without a
                 # name. Remember their UIDs so they don't appear deleted.
                 if not person.get('memberships', []) or not ContactGetPrintName(person):
@@ -558,6 +570,29 @@ class UserContacts(object):
     def DumpGroups(self):
         for id, grp in self.__groups.items():
             print(' %s: %s' % (id, GroupDebugDump(grp)))
+
+
+##
+## CheckDistinctAccounts --
+##     Exit if two users are logged in to the same Google account. The only copy
+##     of a private contact would be deleted as though it were a replica.
+##
+##     Asking the server for the account's ID requires another OAuth2 scope.
+##     Instead, compare the server's names for contacts, which differ even for
+##     replicas of a contact. Look for more than half in common, since contacts
+##     may change while loading and names might match by chance.
+##
+def CheckDistinctAccounts(contacts):
+    for i, a in enumerate(contacts):
+        for b in contacts[:i]:
+            n_common = len(a.resource_names & b.resource_names)
+            if 2 * n_common > min(len(a.resource_names), len(b.resource_names)):
+                sys.exit(('Users {0} and {1} are logged in to the same Google account. ' +
+                          'No contacts were synchronized. Delete the credentials of the ' +
+                          'user with the wrong account and run again to log in:\n' +
+                          '  {2}\n  {3}').format(b.user, a.user,
+                                               CredentialsFileName(b.user),
+                                               CredentialsFileName(a.user)))
 
 
 ##
@@ -1264,6 +1299,8 @@ def main():
     flags = parser.parse_args()
 
     users = flags.user
+    if len(set(users)) != len(users):
+        parser.error('each --user must be different')
     pvt_grp_names = flags.private or []
     enableUpdates = not flags.dry_run
     debug = flags.debug
@@ -1284,6 +1321,8 @@ def main():
     for i in range(len(users)):
         contacts.append(UserContacts(users[i],
                                      createuid = not flags.adding_new_account))
+
+    CheckDistinctAccounts(contacts)
 
     ## Merge groups across all users
     MergeGroups(users, contacts)
