@@ -6,16 +6,17 @@ Unlike most shared group synchronizers, this script synchronizes all group names
 and then all contacts except for contacts in groups named --private on the
 command line.
 
-This contacts-sync Python script depends on the Google Data APIs Python Client
-Library (https://code.google.com/p/gdata-python-client) which must be installed
-separately.
+This contacts-sync Python script uses the Google People API.  It depends on the
+google-api-python-client and google-auth-oauthlib Python packages, which must be
+installed separately.
 
 IF YOU READ NOTHING ELSE:  Pay particular attention to the way contacts are
 merged on the first run.  Duplicate contacts across users will result in
 duplication everywhere.  See the synchronize all contacts section below.
 
-Accounts and passwords are stored in ~/.google/config.  See the sample/config
-file here for an example.
+Name each account with a --user switch.  The name is only a label.  The first
+time a name is used, the script asks you to log in to the corresponding Google
+account and saves an access token for it in ~/.google/authdata.
 
 OAuth login notes:
 
