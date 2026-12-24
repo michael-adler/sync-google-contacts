@@ -54,10 +54,11 @@ The algorithm:
             to merge contacts in one account, the next synchronization
             will replicate the merge everywhere.
 
-            Avoid this when adding a new account with the --addingnewaccount
-            switch, which attempts to find equivalent names and assign
-            existing UIDs to them.  Differences in contact data for
-            existing names may still cause problems.
+            Avoid this when adding a new account with the
+            --adding-new-account switch, which attempts to find equivalent
+            names and assign existing UIDs to them.  When the data differ,
+            the contact in the new account is replaced by the version that
+            was already synchronized.  Private contacts are never matched.
 
    - Once tagged with a UID, contacts are linked by UID and not by name.
      Renaming a contact in one account will replicate properly to other users.

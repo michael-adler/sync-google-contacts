@@ -933,10 +933,30 @@ def MergeContacts(users, contacts, pvtGroups):
                         contacts[j].ContactDelete(c)
 
     ##
+    ## Find contacts that are new to an account but were already synchronized in
+    ## others, such as those matched by name when adding an account. They will be
+    ## replaced by the established version. When another account has deleted the
+    ## contact, keep the new version instead, since it was never deleted here.
+    ##
+    superseded = [set() for i in range(len(users))]
+    for i in range(len(users)):
+        for uid, person in contacts[i].ContactIterItems():
+            if uid in prev_state[i]:
+                continue
+            others = [j for j in range(len(users)) if uid in prev_state[j]]
+            if (any(contacts[j].GetContact(uid) for j in others) and
+                not any(ContactIsDeleted(contacts[j], prev_state[j], uid) for j in others)):
+                superseded[i].add(uid)
+
+    ##
     ## Find all modified contacts and replicate them
     ##
     for i in range(len(users)):
         for uid, person in contacts[i].ContactIterItems():
+            # An established version in another account will replace this one
+            if uid in superseded[i]:
+                continue
+
             # Was the contact modified since the last sync?
             name = ContactGetPrintName(person)
             if not uid in prev_state[i]:
@@ -965,7 +985,8 @@ def MergeContacts(users, contacts, pvtGroups):
                 if j != i:
                     c = contacts[j].GetContact(uid)
                     if c:
-                        if modified:
+                        if modified or uid in superseded[j]:
+                            superseded[j].discard(uid)
                             print("Contact: update \"{0}\" ({1})".format(name, users[j]))
                             new_person = UpdateContactInUser(contacts[j], contacts[i], person, c)
                             prev_state[j][uid] = {'updated': ContactGetUpdateTime(new_person)}
@@ -983,7 +1004,7 @@ def MergeContacts(users, contacts, pvtGroups):
     ##
     for i in range(len(users)):
         for uid in prev_state[i]:
-            if not contacts[i].GetContact(uid) and not contacts[i].ContactIsIgnored(uid):
+            if ContactIsDeleted(contacts[i], prev_state[i], uid):
                 for j in range(len(users)):
                     c = contacts[j].GetContact(uid)
                     if c:
@@ -1007,6 +1028,16 @@ def MergeContacts(users, contacts, pvtGroups):
 
         if enableUpdates:
             SaveContactState(users[i], state)
+
+
+##
+## ContactIsDeleted --
+##     Has a previously synchronized contact been deleted from an account?
+##
+def ContactIsDeleted(user_contacts, prev_state, uid):
+    return (uid in prev_state and
+            not user_contacts.GetContact(uid) and
+            not user_contacts.ContactIsIgnored(uid))
 
 
 ##
