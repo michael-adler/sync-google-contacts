@@ -233,19 +233,13 @@ class UserContacts(object):
                         self.nouids.append(person)
                         continue
 
-                    uid_obj = EntryAddUID(person, str(uuid.uuid1()))
+                    uid = str(uuid.uuid1())
                     if debug:
-                        print('Add UID {0} to "{1}" ({2})'.format(uid_obj['value'],
+                        print('Add UID {0} to "{1}" ({2})'.format(uid,
                                                                   ContactGetPrintName(person),
                                                                   user))
-
-                    if enableUpdates:
-                        person = self.people.updateContact(
-                            resourceName = person['resourceName'],
-                            body = person,
-                            personFields = PERSON_FIELDS,
-                            sources='READ_SOURCE_TYPE_CONTACT',
-                            updatePersonFields = 'clientData').execute(num_retries=NUM_RETRIES)
+                    self.ContactAssignUID(person, uid)
+                    continue
 
                 if num_uids_found > 1:
                     # Drop extra UIDs
@@ -281,6 +275,23 @@ class UserContacts(object):
             return None
 
     ##
+    ## ContactAssignUID --
+    ##     Tag an existing contact that has no UID, both on the Google server
+    ##     and in the local cache.
+    ##
+    def ContactAssignUID(self, person, uid):
+        EntryAddUID(person, uid)
+        if enableUpdates:
+            person = self.people.updateContact(
+                resourceName = person['resourceName'],
+                body = person,
+                personFields = PERSON_FIELDS,
+                sources='READ_SOURCE_TYPE_CONTACT',
+                updatePersonFields = 'clientData').execute(num_retries=NUM_RETRIES)
+
+        self.__contacts[uid] = person
+
+    ##
     ## ContactAdd --
     ##     Add a new contact on the Google server
     ##
@@ -292,6 +303,10 @@ class UserContacts(object):
                  body = entry,
                  personFields = PERSON_FIELDS,
                  sources='READ_SOURCE_TYPE_CONTACT').execute()
+        else:
+             # Placeholders for the tags the server would have assigned
+             entry['resourceName'] = 'people/' + ContactGetUID(entry)
+             entry['etag'] = ''
 
         self.__contacts[ContactGetUID(entry)] = entry
         return entry
@@ -418,7 +433,9 @@ class UserContacts(object):
         EntryAddUID(group, uid)
 
         if not enableUpdates:
-            self.__groups[uid] = group
+            # Placeholder for the name the server would have assigned
+            group['resourceName'] = 'contactGroups/' + uid
+            self.__groups[group['resourceName']] = group
         else:
             # No retries, for the same reason as ContactAdd().
             group = self.__service.contactGroups().create(
@@ -474,28 +491,33 @@ class UserContacts(object):
 ##
 def AddUids(contacts):
 
-    # map name to (uid, account email address) for all accounts
-    name2uid = dict([(ContactGetPrintName(person), (uid, c.user)) for c in contacts for uid, person in c.ContactIterItems()])
+    # Map name to a list of (uid, account email address) for all accounts.
+    # Several contacts may share a name.
+    name2uids = dict()
+    for c in contacts:
+        for uid, person in c.ContactIterItems():
+            name2uids.setdefault(ContactGetPrintName(person), []).append((uid, c.user))
 
     for c in contacts:
         for e in c.nouids:
-            # use already existing uid if possible
             print_name = ContactGetPrintName(e)
-            if print_name in name2uid:
-                (uid, user) = name2uid[print_name]
-                if debug: print('Add UID {0} to "{1}" ({2}) from pre-existing user in account {3}'.format(
-                            uid, print_name, c.user, user))
+            uids = name2uids.setdefault(print_name, [])
+
+            # Use an already existing uid if possible, but never one that
+            # already belongs to another contact in the same account.
+            for uid, user in uids:
+                if not c.GetContact(uid):
+                    if debug: print('Add UID {0} to "{1}" ({2}) from pre-existing user in account {3}'.format(
+                                uid, print_name, c.user, user))
+                    break
             else:
                 uid = str(uuid.uuid1())
+                uids.append((uid, c.user))
                 if debug: print('Add UID {0} to "{1}" ({2})'.format(uid, print_name, c.user))
 
-            EntryAddUID(e, uid)
-            e = c.people.updateContact(
-                resourceName = e['resourceName'],
-                body = e,
-                personFields = PERSON_FIELDS,
-                sources='READ_SOURCE_TYPE_CONTACT',
-                updatePersonFields = 'clientData').execute(num_retries=NUM_RETRIES)
+            c.ContactAssignUID(e, uid)
+
+        c.nouids = []
 
 
 ################################################################################
@@ -845,12 +867,17 @@ def MergeContacts(users, contacts, pvtGroups):
 
             for j in range(len(users)):
                 if j != i:
+                    if is_private:
+                        # Other accounts shouldn't have this contact. Forget
+                        # that they ever did, so that its absence isn't
+                        # mistaken for a user deleting it.
+                        prev_state[j].pop(uid, None)
+
                     c = contacts[j].GetContact(uid)
                     if c:
                         if is_private:
                             print("Contact: delete \"{0}\" ({1}) marked private by {2}".format(name, users[j], users[i]))
                             contacts[j].ContactDelete(c)
-                            del prev_state[j][uid]
                         elif modified:
                             print("Contact: update \"{0}\" ({1})".format(name, users[j]))
                             new_person = UpdateContactInUser(contacts[j], contacts[i], person, c)
@@ -1054,7 +1081,7 @@ def main():
     flags = parser.parse_args()
 
     users = flags.user
-    pvt_grp_names = flags.private
+    pvt_grp_names = flags.private or []
     enableUpdates = not flags.dry_run
     debug = flags.debug
 
@@ -1068,21 +1095,18 @@ def main():
         print(f"invoked: {datetime.datetime.now()}")
 
     ##
-    ## If adding a new account use the name of contact to set uid
-    ##
-    if flags.adding_new_account:
-        contacts = []
-        for i in range(len(users)):
-            contacts.append(UserContacts(users[i],
-                                         createuid = False))
-        AddUids(contacts)
-
-    ##
     ## Open connection to Google server and load current state for each user.
     ##
     contacts = []
     for i in range(len(users)):
-        contacts.append(UserContacts(users[i]))
+        contacts.append(UserContacts(users[i],
+                                     createuid = not flags.adding_new_account))
+
+    ##
+    ## If adding a new account use the name of contact to set uid
+    ##
+    if flags.adding_new_account:
+        AddUids(contacts)
 
     ## Merge groups across all users
     MergeGroups(users, contacts)
