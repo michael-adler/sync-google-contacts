@@ -62,7 +62,7 @@ MAX_RESULTS = 10000
 SYNC_ID_TAG = 'csync-uid'
 
 PERSON_FIELDS = 'addresses,ageRanges,biographies,birthdays,calendarUrls,clientData,coverPhotos,emailAddresses,events,externalIds,genders,imClients,interests,locales,locations,memberships,metadata,miscKeywords,names,nicknames,occupations,organizations,phoneNumbers,photos,relations,sipAddresses,skills,urls,userDefined'
-PERSON_FIELDS_UPDATE = 'addresses,biographies,birthdays,clientData,emailAddresses,events,externalIds,genders,imClients,interests,locales,locations,memberships,miscKeywords,names,nicknames,occupations,organizations,phoneNumbers,relations,sipAddresses,skills,urls,userDefined'
+PERSON_FIELDS_UPDATE = 'addresses,biographies,birthdays,calendarUrls,clientData,emailAddresses,events,externalIds,genders,imClients,interests,locales,locations,memberships,miscKeywords,names,nicknames,occupations,organizations,phoneNumbers,relations,sipAddresses,skills,urls,userDefined'
 GROUP_FIELDS = 'metadata,groupType,memberCount,name,clientData'
 
 # Retries after a transient network or server error, with exponential backoff
@@ -226,25 +226,6 @@ class UserContacts(object):
         self.people = self.__service.people()
 
         ##
-        ## Load all groups into a dictionary, indexed by resourceName
-        ##
-        self.__groups = dict()
-        contactGroups = self.__service.contactGroups()
-        req = contactGroups.list(groupFields=GROUP_FIELDS, pageSize=500)
-        while True:
-            resp = req.execute(num_retries=NUM_RETRIES)
-            if not resp:
-                break
-
-            groups = resp.get('contactGroups', [])
-            for g in groups:
-                self.__groups[g['resourceName']] = g
-
-            req = contactGroups.list_next(req, resp)
-            if not req:
-                break
-
-        ##
         ## Load all contacts
         ##
         self.__contacts = dict()
@@ -276,14 +257,10 @@ class UserContacts(object):
                 # Check that contact has one and only one UID.  The
                 # test for multiple UIDs is in case Google's merge contacts
                 # combines UIDs from multiple contacts.
-                uid_obj = None
-                num_uids_found = 0
-                for obj in person.get('clientData', []):
-                    if obj['key'] == SYNC_ID_TAG:
-                        uid_obj = obj
-                        num_uids_found += 1;
+                uid_objs = [obj for obj in person.get('clientData', [])
+                            if obj['key'] == SYNC_ID_TAG]
 
-                if not uid_obj:
+                if not uid_objs:
                     # When syncing a new account for the first time we
                     # don't want to create uid without first checking
                     # duplicate names.  so just store these entries.
@@ -299,7 +276,11 @@ class UserContacts(object):
                     self.ContactAssignUID(person, uid)
                     continue
 
-                if num_uids_found > 1:
+                # Always pick the lowest UID, so that the choice is the same if
+                # equivalent contacts were merged in several accounts.
+                uid_obj = min(uid_objs, key=lambda obj: obj['value'])
+
+                if len(uid_objs) > 1:
                     # Drop extra UIDs
                     d = [obj for obj in person['clientData'] if obj['key'] != SYNC_ID_TAG]
                     d.append(uid_obj)
@@ -319,6 +300,26 @@ class UserContacts(object):
                 self.__contacts[uid_obj['value']] = person
 
             req = self.people.connections().list_next(req, resp)
+            if not req:
+                break
+
+        ##
+        ## Load all groups into a dictionary, indexed by resourceName. Load them
+        ## after contacts so that a group created in the meantime isn't missing.
+        ##
+        self.__groups = dict()
+        contactGroups = self.__service.contactGroups()
+        req = contactGroups.list(groupFields=GROUP_FIELDS, pageSize=500)
+        while True:
+            resp = req.execute(num_retries=NUM_RETRIES)
+            if not resp:
+                break
+
+            groups = resp.get('contactGroups', [])
+            for g in groups:
+                self.__groups[g['resourceName']] = g
+
+            req = contactGroups.list_next(req, resp)
             if not req:
                 break
 
@@ -1078,12 +1079,13 @@ def CheckDeletedContacts(users, contacts, prev_state, pvtGroups):
 
 
 ##
-## AddContactToUser --
-##     Take an entry from one user and add it to another user's contact list.
+## CopyContactForUser --
+##     Copy an entry from one user in preparation for writing it to another
+##     user's contact list.
 ##
-def AddContactToUser(contacts_tgt, contacts_src, src_person):
-    # Make a copy so the original isn't modified
-    entry = copy.copy(src_person)
+def CopyContactForUser(contacts_tgt, contacts_src, src_person):
+    # The original, including its nested fields, must not be modified
+    entry = copy.deepcopy(src_person)
 
     # Update the group membership to the target user's equivalent groups
     MapContactGroupsToUser(contacts_tgt, contacts_src, entry, src_person)
@@ -1091,10 +1093,17 @@ def AddContactToUser(contacts_tgt, contacts_src, src_person):
     ContactDropSourceIdFields(entry)
 
     # Drop system-generated tags
-    drop_keys = ['resourceName', 'etag', 'photos']
-    for dk in drop_keys:
-        if dk in entry:
-            del entry[dk]
+    for dk in ['resourceName', 'etag', 'photos']:
+        entry.pop(dk, None)
+
+    return entry
+
+##
+## AddContactToUser --
+##     Take an entry from one user and add it to another user's contact list.
+##
+def AddContactToUser(contacts_tgt, contacts_src, src_person):
+    entry = CopyContactForUser(contacts_tgt, contacts_src, src_person)
 
     if debug:
         print(textwrap.indent(ContactDebugDump(entry), '  '))
@@ -1108,19 +1117,7 @@ def AddContactToUser(contacts_tgt, contacts_src, src_person):
 ##     entry.
 ##
 def UpdateContactInUser(contacts_tgt, contacts_src, src_person, prev_person):
-    # Make a copy so the original isn't modified
-    entry = copy.copy(src_person)
-
-    # Update the group membership to the target user's equivalent groups
-    MapContactGroupsToUser(contacts_tgt, contacts_src, entry, src_person)
-
-    ContactDropSourceIdFields(entry)
-
-    # Drop system-generated tags
-    drop_keys = ['resourceName', 'etag', 'photos']
-    for dk in drop_keys:
-        if dk in entry:
-            del entry[dk]
+    entry = CopyContactForUser(contacts_tgt, contacts_src, src_person)
 
     # Drop formatted addresses if it looks like there are individual
     # address fields set. Let Google recreate it in the target.
@@ -1153,6 +1150,9 @@ def MapContactGroupsToUser(contacts_tgt, contacts_src, tgt_person, src_person):
         src_rsrc = grp.get('contactGroupMembership', {}).get('contactGroupResourceName', {})
         if src_rsrc:
             src_grp = contacts_src.GetGroup(src_rsrc)
+            if not src_grp:
+                # The group was deleted while loading the account
+                continue
             new_grp = contacts_tgt.GetGroupByUID(GroupGetUID(src_grp))
             if new_grp:
                 rsrc = new_grp['resourceName']
