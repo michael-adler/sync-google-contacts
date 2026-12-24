@@ -607,46 +607,45 @@ def ContactGetUpdateTime(person):
     upd_time = ''
     if ('metadata' in person):
         for src in person['metadata'].get('sources', []):
-            if src['updateTime'] > upd_time:
-                upd_time = src['updateTime']
+            upd_time = max(upd_time, src.get('updateTime', ''))
     return upd_time
 
 
 def ContactDebugDump(person, meta_str = ''):
-    r = ContactGetPrintName(person) + meta_str + ':\n'
+    r = (ContactGetPrintName(person) or '[no name]') + meta_str + ':\n'
 
     if ('metadata' in person) and ('sources' in person['metadata']):
         for src in person['metadata']['sources']:
-            r += '  Updated: %s\n' % (src['updateTime'])
-            r += '  Source Type: %s\n' % (src['type'])
+            r += '  Updated: %s\n' % (src.get('updateTime', '[undefined]'))
+            r += '  Source Type: %s\n' % (src.get('type', '[undefined]'))
 
     r += '  Resource name: %s\n' % (person.get('resourceName', ''))
     r += '  ETag: %s\n' % (person.get('etag', ''))
 
     for e in person.get('memberships', []):
         if 'contactGroupMembership' in e:
-            r += '  Group: %s\n' % (e['contactGroupMembership']['contactGroupResourceName'])
+            r += '  Group: %s\n' % (e['contactGroupMembership'].get('contactGroupResourceName', '[undefined]'))
 
     for e in person.get('calendarUrls', []):
-        r += '  Calendar: %s (%s)\n' % (e['url'], e.get('type', '[undefined]'))
+        r += '  Calendar: %s (%s)\n' % (e.get('url', '[undefined]'), e.get('type', '[undefined]'))
 
     for e in person.get('externalIds', []):
-        r += '  External ID: %s (%s)\n' % (e['value'], e.get('type', '[undefined]'))
+        r += '  External ID: %s (%s)\n' % (e.get('value', '[undefined]'), e.get('type', '[undefined]'))
 
     for e in person.get('relations', []):
-        r += '  Relation: %s (%s)\n' % (e['person'], e.get('type', '[undefined]'))
+        r += '  Relation: %s (%s)\n' % (e.get('person', '[undefined]'), e.get('type', '[undefined]'))
 
     for e in person.get('userDefined', []):
-        r += '  User Defined: %s (%s)\n' % (e['value'], e['key'])
+        r += '  User Defined: %s (%s)\n' % (e.get('value', '[undefined]'), e.get('key', '[undefined]'))
 
     for e in person.get('urls', []):
-        r += '  Website: %s (%s)\n' % (e['value'], e.get('type', '[undefined]'))
+        r += '  Website: %s (%s)\n' % (e.get('value', '[undefined]'), e.get('type', '[undefined]'))
 
     for e in person.get('phoneNumbers', []):
-        r += '  Phone: %s (%s)\n' % (e['value'], e.get('type', '[undefined]'))
+        r += '  Phone: %s (%s)\n' % (e.get('value', '[undefined]'), e.get('type', '[undefined]'))
 
     for e in person.get('emailAddresses', []):
-        r += '  Email: %s (%s)\n' % (e['value'], e.get('type', '[undefined]'))
+        r += '  Email: %s (%s)\n' % (e.get('value', '[undefined]'), e.get('type', '[undefined]'))
 
     for e in person.get('organizations', []):
         if 'name' in e:
@@ -656,7 +655,7 @@ def ContactDebugDump(person, meta_str = ''):
         r += '  Org name: %s\n' % (org_name)
 
     for e in person.get('imClients', []):
-        r += '  IM: %s at %s (%s)\n' % (e['username'], e['protocol'], e.get('type', '[undefined]'))
+        r += '  IM: %s at %s (%s)\n' % (e.get('username', '[undefined]'), e.get('protocol', '[undefined]'), e.get('type', '[undefined]'))
 
     for e in person.get('addresses', []):
         addr = ''
@@ -672,7 +671,7 @@ def ContactDebugDump(person, meta_str = ''):
                 r += '    %s: %s\n' % (key, value)
 
     for e in person.get('photos', []):
-        r += '  Photo: %s\n' % (e['url'])
+        r += '  Photo: %s\n' % (e.get('url', '[undefined]'))
 
     return r
 
