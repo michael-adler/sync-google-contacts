@@ -40,7 +40,7 @@ import time
 
 from googleapiclient.discovery import build
 from googleapiclient.errors import HttpError
-from google.auth.exceptions import TransportError
+from google.auth.exceptions import RefreshError, TransportError
 from google.auth.transport.requests import Request
 from google.oauth2.credentials import Credentials
 from google_auth_oauthlib.flow import InstalledAppFlow
@@ -202,25 +202,36 @@ class UserContacts(object):
         # time.
         if os.path.exists(token_fn):
             creds = Credentials.from_authorized_user_file(token_fn, SCOPES)
-        # If there are no (valid) credentials available, let the user log in.
-        if not creds or not creds.valid:
-            if creds and creds.expired and creds.refresh_token:
-                RefreshCredentials(creds)
-                # Save the credentials for the next run
-                with OpenPrivate(token_fn, 'w') as token:
-                    token.write(creds.to_json())
+        if creds and not creds.valid:
+            if creds.expired and creds.refresh_token:
+                try:
+                    RefreshCredentials(creds)
+                    # Save the credentials for the next run
+                    with OpenPrivate(token_fn, 'w') as token:
+                        token.write(creds.to_json())
+                except RefreshError as e:
+                    # The token was revoked or has expired. Log in again, unless
+                    # there is no user to do so.
+                    if getattr(e, 'retryable', False) or not sys.stdin.isatty():
+                        raise
+                    print('Token refresh failed for {0}: {1}'.format(user, e))
+                    creds = None
             else:
-                print('Need new token for ' + user + ':')
-                print('If browser runs on a different host, tunnel callback port first:')
-                print('  ssh -L {0}:127.0.0.1:{0} <this-host>'.format(_oauth_local_port()))
-                flow = InstalledAppFlow.from_client_secrets_file(
-                    os.path.join(user_dir, SECRET_JSON), SCOPES)
-                creds = flow.run_local_server(host=OAUTH_LOCAL_HOST,
-                                              port=_oauth_local_port(),
-                                              open_browser=False)
-                # Save the credentials for the next run
-                with OpenPrivate(token_fn, 'w') as token:
-                    token.write(creds.to_json())
+                creds = None
+
+        # If there are no valid credentials available, let the user log in.
+        if not creds:
+            print('Need new token for ' + user + ':')
+            print('If browser runs on a different host, tunnel callback port first:')
+            print('  ssh -L {0}:127.0.0.1:{0} <this-host>'.format(_oauth_local_port()))
+            flow = InstalledAppFlow.from_client_secrets_file(
+                os.path.join(user_dir, SECRET_JSON), SCOPES)
+            creds = flow.run_local_server(host=OAUTH_LOCAL_HOST,
+                                          port=_oauth_local_port(),
+                                          open_browser=False)
+            # Save the credentials for the next run
+            with OpenPrivate(token_fn, 'w') as token:
+                token.write(creds.to_json())
 
         self.__service = build('people', 'v1', credentials=creds)
         self.people = self.__service.people()
@@ -1184,23 +1195,25 @@ def ContactDropSourceIdFields(person):
 def LoadPrevContactState(user):
     fn = os.path.expanduser('~') + '/.google/contacts-sync-state-' + user
     try:
-        f = open(fn, 'rb')
-        state = pickle.load(f)
-        f.close()
-    except IOError:
-        state = dict()
-
-    return state
+        with open(fn, 'rb') as f:
+            return pickle.load(f)
+    except FileNotFoundError:
+        return dict()
 
 ##
 ## SaveContactState --
 ##     Save the contact state for use in the next run.  See LoadPrevContactState().
+##     Replace the file only once the new state is complete, so that an
+##     interruption doesn't damage it.
 ##
 def SaveContactState(user, state):
     fn = os.path.expanduser('~') + '/.google/contacts-sync-state-' + user
-    f = open(fn, 'wb')
-    pickle.dump(state, f)
-    f.close()
+    tmp_fn = fn + '.tmp'
+    with OpenPrivate(tmp_fn, 'wb') as f:
+        pickle.dump(state, f)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp_fn, fn)
 
 
 ################################################################################
