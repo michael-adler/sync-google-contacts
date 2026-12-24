@@ -71,8 +71,8 @@ The algorithm:
      replicated copies in other user's accounts are deleted.
    - If a replicated contact is deleted in one account it is deleted in
      all accounts.
-   - If an account is missing all of its replicated contacts, or more than 5
-     and more than 10% of them, the script stops without synchronizing any
+   - If an account is missing all of its replicated contacts, or more than
+     half of them and more than 20, the script stops without synchronizing any
      contacts.  This guards against a failure to load contacts or a login to
      the wrong account.  If the contacts really were deleted, use the
      --allow-deletes switch to delete them in all accounts.

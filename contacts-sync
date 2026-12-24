@@ -77,8 +77,9 @@ RATE_LIMIT_DELAY = 15
 
 # Stop when more than this many contacts, and more than this fraction of an
 # account's contacts, appear to have been deleted from it since the last run.
-MAX_DELETES = 5
-MAX_DELETE_FRACTION = 0.1
+# The limits are meant to catch failures, not a user cleaning up contacts.
+MAX_DELETES = 20
+MAX_DELETE_FRACTION = 0.5
 
 enableUpdates = True
 debug = 0
