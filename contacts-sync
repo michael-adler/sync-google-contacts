@@ -26,6 +26,7 @@ __version__ = "0.2"
 
 import argparse
 import datetime
+import fcntl
 import logging
 import os
 import random
@@ -105,6 +106,28 @@ def OpenPrivate(fn, mode):
         raise
     return f
 
+
+##
+## LockSync --
+##     Exit if another synchronization is running. Contacts that it adds after
+##     this run loads an account would appear to have been deleted. Returns the
+##     locked file, which must stay open until synchronization is complete.
+##
+def LockSync():
+    f = OpenPrivate(os.path.expanduser('~') + '/.google/contacts-sync.lock', 'w')
+    try:
+        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        sys.exit('Another contacts-sync is running. No contacts were synchronized.')
+    return f
+
+##
+## UnlockSync --
+##     Release the lock. Remove the file first, while no other run can hold it.
+##
+def UnlockSync(f):
+    os.unlink(f.name)
+    f.close()
 
 ##
 ## CredentialsFileName --
@@ -1314,13 +1337,25 @@ def main():
     if debug > 1:
         print(f"invoked: {datetime.datetime.now()}")
 
+    lock = LockSync()
+    try:
+        SyncAccounts(users, pvt_grp_names, flags.adding_new_account, flags.allow_deletes)
+    finally:
+        UnlockSync(lock)
+
+
+##
+## SyncAccounts --
+##     Load all accounts and synchronize their groups and contacts.
+##
+def SyncAccounts(users, pvt_grp_names, adding_new_account, allow_deletes):
     ##
     ## Open connection to Google server and load current state for each user.
     ##
     contacts = []
     for i in range(len(users)):
         contacts.append(UserContacts(users[i],
-                                     createuid = not flags.adding_new_account))
+                                     createuid = not adding_new_account))
 
     CheckDistinctAccounts(contacts)
 
@@ -1345,11 +1380,11 @@ def main():
     ##
     ## If adding a new account use the name of contact to set uid
     ##
-    if flags.adding_new_account:
+    if adding_new_account:
         AddUids(contacts, pvt_groups)
 
     ## Merge contacts across all users
-    MergeContacts(users, contacts, pvt_groups, flags.allow_deletes)
+    MergeContacts(users, contacts, pvt_groups, allow_deletes)
 
 if __name__ == '__main__':
     main()

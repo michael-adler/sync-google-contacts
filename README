@@ -19,6 +19,9 @@ time a name is used, the script asks you to log in to the corresponding Google
 account and saves an access token for it in ~/.google/authdata.  Each name must
 be logged in to a different account.  The script stops if two are the same.
 
+Only one copy of the script may run at a time.  A second one exits without
+synchronizing.
+
 OAuth login notes:
 
  - The scripts use installed-app OAuth with loopback redirect and no longer use
