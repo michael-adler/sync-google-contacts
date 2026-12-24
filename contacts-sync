@@ -26,7 +26,10 @@ __version__ = "0.2"
 
 import argparse
 import datetime
+import logging
 import os
+import random
+import socket
 import sys
 import re
 import uuid
@@ -36,6 +39,7 @@ import textwrap
 import time
 
 from googleapiclient.discovery import build
+from google.auth.exceptions import TransportError
 from google.auth.transport.requests import Request
 from google.oauth2.credentials import Credentials
 from google_auth_oauthlib.flow import InstalledAppFlow
@@ -60,8 +64,51 @@ PERSON_FIELDS = 'addresses,ageRanges,biographies,birthdays,calendarUrls,clientDa
 PERSON_FIELDS_UPDATE = 'addresses,biographies,birthdays,clientData,emailAddresses,events,externalIds,genders,imClients,interests,locales,locations,memberships,miscKeywords,names,nicknames,occupations,organizations,phoneNumbers,relations,sipAddresses,skills,urls,userDefined'
 GROUP_FIELDS = 'metadata,groupType,memberCount,name,clientData'
 
+# Retries after a transient network or server error, with exponential backoff
+NUM_RETRIES = 3
+
 enableUpdates = True
 debug = 0
+
+################################################################################
+#
+# Network robustness
+#
+################################################################################
+
+##
+## FavorAddressFamily --
+##     Make socket.getaddrinfo() sort addresses of the given family first.
+##     httplib2 gives up when a connection attempt times out instead of trying
+##     the host's next address, so one bad IPv6 route is fatal even when IPv4
+##     works. Other addresses remain in the list for hosts without the favored
+##     family.
+##
+def FavorAddressFamily(family):
+    system_getaddrinfo = socket.getaddrinfo
+
+    def getaddrinfo(*args, **kwargs):
+        return sorted(system_getaddrinfo(*args, **kwargs),
+                      key=lambda info: info[0] != family)
+
+    socket.getaddrinfo = getaddrinfo
+
+##
+## RefreshCredentials --
+##     Refresh an OAuth2 access token, retrying after network errors.
+##
+def RefreshCredentials(creds):
+    for retry in range(NUM_RETRIES + 1):
+        try:
+            creds.refresh(Request())
+            return
+        except TransportError as e:
+            if retry == NUM_RETRIES:
+                raise
+            if debug:
+                print('Retrying token refresh after: {0}'.format(e))
+            time.sleep(random.random() * 2 ** (retry + 1))
+
 
 ################################################################################
 #
@@ -102,7 +149,7 @@ class UserContacts(object):
         # If there are no (valid) credentials available, let the user log in.
         if not creds or not creds.valid:
             if creds and creds.expired and creds.refresh_token:
-                creds.refresh(Request())
+                RefreshCredentials(creds)
                 # Save the credentials for the next run
                 with open(token_fn, 'w') as token:
                     token.write(creds.to_json())
@@ -129,7 +176,7 @@ class UserContacts(object):
         contactGroups = self.__service.contactGroups()
         req = contactGroups.list(groupFields=GROUP_FIELDS, pageSize=500)
         while True:
-            resp = req.execute()
+            resp = req.execute(num_retries=NUM_RETRIES)
             if not resp:
                 break
 
@@ -155,7 +202,7 @@ class UserContacts(object):
                 personFields=PERSON_FIELDS)
 
         while True:
-            resp = req.execute()
+            resp = req.execute(num_retries=NUM_RETRIES)
             if not resp:
                 break
 
@@ -198,7 +245,7 @@ class UserContacts(object):
                             body = person,
                             personFields = PERSON_FIELDS,
                             sources='READ_SOURCE_TYPE_CONTACT',
-                            updatePersonFields = 'clientData').execute()
+                            updatePersonFields = 'clientData').execute(num_retries=NUM_RETRIES)
 
                 if num_uids_found > 1:
                     # Drop extra UIDs
@@ -215,7 +262,7 @@ class UserContacts(object):
                             body = person,
                             personFields = PERSON_FIELDS,
                             sources='READ_SOURCE_TYPE_CONTACT',
-                            updatePersonFields = 'clientData').execute()
+                            updatePersonFields = 'clientData').execute(num_retries=NUM_RETRIES)
 
                 self.__contacts[uid_obj['value']] = person
 
@@ -239,6 +286,8 @@ class UserContacts(object):
     ##
     def ContactAdd(self, entry):
         if enableUpdates:
+             # No retries: if only the response was lost, a retry would
+             # create a duplicate.
              entry = self.people.createContact(
                  body = entry,
                  personFields = PERSON_FIELDS,
@@ -262,7 +311,7 @@ class UserContacts(object):
                  body = entry,
                  personFields = PERSON_FIELDS,
                  sources='READ_SOURCE_TYPE_CONTACT',
-                 updatePersonFields = PERSON_FIELDS_UPDATE).execute()
+                 updatePersonFields = PERSON_FIELDS_UPDATE).execute(num_retries=NUM_RETRIES)
 
         self.__contacts[ContactGetUID(entry)] = entry
         return entry
@@ -275,7 +324,7 @@ class UserContacts(object):
         del self.__contacts[ContactGetUID(entry)]
         if enableUpdates:
              entry = self.people.deleteContact(
-                 resourceName = entry['resourceName']).execute()
+                 resourceName = entry['resourceName']).execute(num_retries=NUM_RETRIES)
 
     ##
     ## ContactIterItems --
@@ -334,7 +383,7 @@ class UserContacts(object):
             upd['updateGroupFields'] = 'clientData'
             self.__groups[rsrc_name] = \
                 self.__service.contactGroups().update(resourceName = group['resourceName'],
-                                                      body = upd).execute()
+                                                      body = upd).execute(num_retries=NUM_RETRIES)
 
     ##
     ## GroupRename --
@@ -357,7 +406,7 @@ class UserContacts(object):
             upd['updateGroupFields'] = 'name'
             self.__groups[rsrc_name] = \
                 self.__service.contactGroups().update(resourceName = group['resourceName'],
-                                                      body = upd).execute()
+                                                      body = upd).execute(num_retries=NUM_RETRIES)
 
     ##
     ## GroupAdd --
@@ -371,6 +420,7 @@ class UserContacts(object):
         if not enableUpdates:
             self.__groups[uid] = group
         else:
+            # No retries, for the same reason as ContactAdd().
             group = self.__service.contactGroups().create(
                 body={'contactGroup': group,
                       'readGroupFields': GROUP_FIELDS}).execute()
@@ -445,7 +495,7 @@ def AddUids(contacts):
                 body = e,
                 personFields = PERSON_FIELDS,
                 sources='READ_SOURCE_TYPE_CONTACT',
-                updatePersonFields = 'clientData').execute()
+                updatePersonFields = 'clientData').execute(num_retries=NUM_RETRIES)
 
 
 ################################################################################
@@ -994,12 +1044,25 @@ def main():
     parser.add_argument('--debug', nargs='?', const=1, default=0, type=int,
                         help='Set debug level (0=off). If specified without a value, sets to 1.')
 
+    family = parser.add_mutually_exclusive_group()
+    family.add_argument('-4', dest='family', action='store_const', const=socket.AF_INET,
+                        help='Favor IPv4 when connecting to servers.')
+    family.add_argument('-6', dest='family', action='store_const', const=socket.AF_INET6,
+                        help='Favor IPv6 when connecting to servers. ' +
+                             'With neither -4 nor -6, use the system address order.')
+
     flags = parser.parse_args()
 
     users = flags.user
     pvt_grp_names = flags.private
     enableUpdates = not flags.dry_run
     debug = flags.debug
+
+    if flags.family:
+        FavorAddressFamily(flags.family)
+    if not debug:
+        # Don't report retries. A final failure still raises an exception.
+        logging.getLogger('googleapiclient.http').setLevel(logging.ERROR)
 
     if debug > 1:
         print(f"invoked: {datetime.datetime.now()}")
