@@ -69,3 +69,6 @@ The algorithm:
      replicated copies in other user's accounts are deleted.
    - If a replicated contact is deleted in one account it is deleted in
      all accounts.
+   - If a replicated contact is removed from all groups or loses its name in
+     one account, that copy is no longer synchronized. Copies in other
+     accounts are kept.

@@ -193,6 +193,8 @@ class UserContacts(object):
         ##
         self.__contacts = dict()
         self.nouids = []
+        # UIDs of contacts that exist on the server but aren't synchronized
+        self.__ignored_uids = set()
 
         req = self.people.connections().list(
                 resourceName='people/me',
@@ -208,11 +210,11 @@ class UserContacts(object):
 
             connections = resp.get('connections', [])
             for person in connections:
-                # Ignore contacts not belonging to any group
-                if not person.get('memberships', []):
-                    continue
-                # Ignore contacts without a name
-                if not ContactGetPrintName(person):
+                # Ignore contacts not belonging to any group or without a
+                # name. Remember their UIDs so they don't appear deleted.
+                if not person.get('memberships', []) or not ContactGetPrintName(person):
+                    self.__ignored_uids.update(obj['value'] for obj in person.get('clientData', [])
+                                               if obj['key'] == SYNC_ID_TAG)
                     continue
 
                 # Check that contact has one and only one UID.  The
@@ -273,6 +275,14 @@ class UserContacts(object):
             return self.__contacts[uid]
         else:
             return None
+
+    ##
+    ## ContactIsIgnored --
+    ##     Is the UID only on a contact that exists in the account but isn't
+    ##     synchronized, either because it is in no group or has no name?
+    ##
+    def ContactIsIgnored(self, uid):
+        return uid in self.__ignored_uids and uid not in self.__contacts
 
     ##
     ## ContactAssignUID --
@@ -506,7 +516,7 @@ def AddUids(contacts):
             # Use an already existing uid if possible, but never one that
             # already belongs to another contact in the same account.
             for uid, user in uids:
-                if not c.GetContact(uid):
+                if not c.GetContact(uid) and not c.ContactIsIgnored(uid):
                     if debug: print('Add UID {0} to "{1}" ({2}) from pre-existing user in account {3}'.format(
                                 uid, print_name, c.user, user))
                     break
@@ -882,6 +892,10 @@ def MergeContacts(users, contacts, pvtGroups):
                             print("Contact: update \"{0}\" ({1})".format(name, users[j]))
                             new_person = UpdateContactInUser(contacts[j], contacts[i], person, c)
                             prev_state[j][uid] = {'updated': ContactGetUpdateTime(new_person)}
+                    elif contacts[j].ContactIsIgnored(uid):
+                        # Adding it would create a duplicate
+                        if debug:
+                            print("Contact: skip \"{0}\" ({1}) has no group or no name".format(name, users[j]))
                     elif not is_private and (modified or not uid in prev_state[j]):
                         print("Contact: add \"{0}\" ({1})".format(name, users[j]))
                         new_person = AddContactToUser(contacts[j], contacts[i], person)
@@ -892,7 +906,7 @@ def MergeContacts(users, contacts, pvtGroups):
     ##
     for i in range(len(users)):
         for uid in prev_state[i]:
-            if not contacts[i].GetContact(uid):
+            if not contacts[i].GetContact(uid) and not contacts[i].ContactIsIgnored(uid):
                 for j in range(len(users)):
                     c = contacts[j].GetContact(uid)
                     if c:
@@ -907,6 +921,12 @@ def MergeContacts(users, contacts, pvtGroups):
         state = dict()
         for uid, person in contacts[i].ContactIterItems():
             state[uid] = {'updated': ContactGetUpdateTime(person)}
+
+        # Keep the old state of ignored contacts so that a later deletion or
+        # a return to a group is still noticed.
+        for uid, prev in prev_state[i].items():
+            if contacts[i].ContactIsIgnored(uid):
+                state[uid] = prev
 
         if enableUpdates:
             SaveContactState(users[i], state)
@@ -1110,6 +1130,14 @@ def main():
 
     ## Merge groups across all users
     MergeGroups(users, contacts)
+
+    ## A private name that matches no group would cause private contacts to be
+    ## copied to all accounts. Check after merging, when renames are complete.
+    all_grp_names = set(grp['name'] for c in contacts for grp in c.GroupIterValues())
+    unknown_names = [name for name in pvt_grp_names if name not in all_grp_names]
+    if unknown_names:
+        sys.exit('No group matches --private: {0}. No contacts were synchronized.'.format(
+            ', '.join(unknown_names)))
 
     ## Compute the set of all private groups (indexed by HREF)
     pvt_groups = set()
