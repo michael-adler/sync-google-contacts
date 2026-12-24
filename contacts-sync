@@ -543,21 +543,27 @@ class UserContacts(object):
 
 
 ##
-## Add uid to all entries, possibly using uid from entries with same name
+## Add uid to all entries, possibly using uid from entries with same name.
+## Private contacts are never matched by name. Sharing a UID with a private
+## contact would cause the other contact to be deleted.
 ##
-def AddUids(contacts):
+def AddUids(contacts, pvtGroups):
 
     # Map name to a list of (uid, account email address) for all accounts.
     # Several contacts may share a name.
     name2uids = dict()
     for c in contacts:
         for uid, person in c.ContactIterItems():
-            name2uids.setdefault(ContactGetPrintName(person), []).append((uid, c.user))
+            if not ContactIsPrivate(person, pvtGroups):
+                name2uids.setdefault(ContactGetPrintName(person), []).append((uid, c.user))
 
     for c in contacts:
         for e in c.nouids:
             print_name = ContactGetPrintName(e)
-            uids = name2uids.setdefault(print_name, [])
+            if ContactIsPrivate(e, pvtGroups):
+                uids = []
+            else:
+                uids = name2uids.setdefault(print_name, [])
 
             # Use an already existing uid if possible, but never one that
             # already belongs to another contact in the same account.
@@ -625,6 +631,16 @@ def ContactGetPrintName(person):
 
 def ContactGetUID(person):
     return EntryGetUID(person)
+
+
+##
+## Is the contact in any of the private groups (a set of resource names)?
+##
+def ContactIsPrivate(person, pvtGroups):
+    for grp in person.get('memberships', []):
+        if grp.get('contactGroupMembership', {}).get('contactGroupResourceName') in pvtGroups:
+            return True
+    return False
 
 
 def ContactGetUpdateTime(person):
@@ -894,6 +910,29 @@ def MergeContacts(users, contacts, pvtGroups):
     prev_state = [LoadPrevContactState(users[i]) for i in range(len(users))]
 
     ##
+    ## Delete other accounts' copies of private contacts. This must come before
+    ## replicating changes. Otherwise, a change to another copy could overwrite
+    ## the private contact and its membership in the private group.
+    ##
+    for i in range(len(users)):
+        for uid, person in contacts[i].ContactIterItems():
+            if not ContactIsPrivate(person, pvtGroups):
+                continue
+
+            for j in range(len(users)):
+                if j != i:
+                    # Other accounts shouldn't have this contact. Forget that
+                    # they ever did, so that its absence isn't mistaken for a
+                    # user deleting it.
+                    prev_state[j].pop(uid, None)
+
+                    c = contacts[j].GetContact(uid)
+                    if c:
+                        print("Contact: delete \"{0}\" ({1}) marked private by {2}".format(
+                            ContactGetPrintName(c), users[j], users[i]))
+                        contacts[j].ContactDelete(c)
+
+    ##
     ## Find all modified contacts and replicate them
     ##
     for i in range(len(users)):
@@ -914,30 +953,19 @@ def MergeContacts(users, contacts, pvtGroups):
                 modified = False
 
             # Is this contact private?
-            is_private = False
-            for grp in person.get('memberships', []):
-                if 'contactGroupMembership' in grp:
-                    if grp['contactGroupMembership']['contactGroupResourceName'] in pvtGroups:
-                        is_private = True
-                        break
+            is_private = ContactIsPrivate(person, pvtGroups)
 
             if debug > 1:
                 contact_tracking_log(name, users[i], is_private, modified, person)
 
+            if is_private:
+                continue
+
             for j in range(len(users)):
                 if j != i:
-                    if is_private:
-                        # Other accounts shouldn't have this contact. Forget
-                        # that they ever did, so that its absence isn't
-                        # mistaken for a user deleting it.
-                        prev_state[j].pop(uid, None)
-
                     c = contacts[j].GetContact(uid)
                     if c:
-                        if is_private:
-                            print("Contact: delete \"{0}\" ({1}) marked private by {2}".format(name, users[j], users[i]))
-                            contacts[j].ContactDelete(c)
-                        elif modified:
+                        if modified:
                             print("Contact: update \"{0}\" ({1})".format(name, users[j]))
                             new_person = UpdateContactInUser(contacts[j], contacts[i], person, c)
                             prev_state[j][uid] = {'updated': ContactGetUpdateTime(new_person)}
@@ -945,7 +973,7 @@ def MergeContacts(users, contacts, pvtGroups):
                         # Adding it would create a duplicate
                         if debug:
                             print("Contact: skip \"{0}\" ({1}) has no group or no name".format(name, users[j]))
-                    elif not is_private and (modified or not uid in prev_state[j]):
+                    elif modified or not uid in prev_state[j]:
                         print("Contact: add \"{0}\" ({1})".format(name, users[j]))
                         new_person = AddContactToUser(contacts[j], contacts[i], person)
                         prev_state[j][uid] = {'updated': ContactGetUpdateTime(new_person)}
@@ -1171,12 +1199,6 @@ def main():
         contacts.append(UserContacts(users[i],
                                      createuid = not flags.adding_new_account))
 
-    ##
-    ## If adding a new account use the name of contact to set uid
-    ##
-    if flags.adding_new_account:
-        AddUids(contacts)
-
     ## Merge groups across all users
     MergeGroups(users, contacts)
 
@@ -1194,6 +1216,12 @@ def main():
         for rsrc_name, grp in contacts[i].GroupIterItems():
             if grp['name'] in pvt_grp_names:
                 pvt_groups.add(rsrc_name)
+
+    ##
+    ## If adding a new account use the name of contact to set uid
+    ##
+    if flags.adding_new_account:
+        AddUids(contacts, pvt_groups)
 
     ## Merge contacts across all users
     MergeContacts(users, contacts, pvt_groups)
