@@ -10,7 +10,7 @@ from . import merge, report
 from .account import time_key
 from .auth import credentials_path
 from .errors import SyncError
-from .fields import SYNC_FIELDS, field_key, limit_groups
+from .fields import SYNC_FIELDS, field_key, limit_groups, split_street_lines
 
 # Stop when more than this many contacts, and more than this fraction of an
 # account's contacts, were deleted from it since the last run. The limits are
@@ -120,7 +120,17 @@ def _plan_contact(accounts, uid, copies, entries, absent, groups, overwrite):
     returned = any(i in entries and entries[i].detached for i in copies)
     bases = {} if returned else {i: limit_groups(e.content, groups)
                                  for i, e in entries.items() if e.content is not None}
-    versions = {i: merge.Version(c.content, bases.get(i), time_key(c.updated))
+    contents = {i: c.content for i, c in copies.items()}
+    split = {i: split_street_lines(c) for i, c in contents.items()}
+    # Copies that must be corrected on the server, even if nothing else changed
+    resplit = {i for i in copies if split[i] is not contents[i]}
+    if resplit and any(accounts[i].is_changed(c, entries.get(i)) for i, c in copies.items()):
+        # Also split the old contents, so that this isn't mistaken for an edit
+        contents = split
+        bases = {i: split_street_lines(b) for i, b in bases.items()}
+    else:
+        resplit = set()
+    versions = {i: merge.Version(contents[i], bases.get(i), time_key(c.updated))
                 for i, c in copies.items()}
     # There is nothing to overwrite with if all copies are new. After a deletion,
     # the new copy is the reason to keep the contact.
@@ -135,11 +145,14 @@ def _plan_contact(accounts, uid, copies, entries, absent, groups, overwrite):
     has_base = any(v.base is not None for v in versions.values())
     plan.content = merged.content
     plan.adds = absent
-    for i, v in versions.items():
-        fields = {f for f in merged.changed if _differs(v.content, merged.content, f, has_base)}
-        if has_base and v.base is None or i in replaced:
+    for i, contact in copies.items():
+        # Compare with what is on the server, before splitting street addresses
+        changed = merged.changed | ({'addresses'} if i in resplit else set())
+        fields = {f for f in changed if _differs(contact.content, merged.content, f, has_base)}
+        if has_base and versions[i].base is None or i in replaced:
             # New to the account, so all fields may differ
-            fields |= {f for f in SYNC_FIELDS if _differs(v.content, merged.content, f, False)}
+            fields |= {f for f in SYNC_FIELDS
+                       if _differs(contact.content, merged.content, f, False)}
         if 'memberships' not in merged.content:
             # The API requires at least one
             fields.discard('memberships')

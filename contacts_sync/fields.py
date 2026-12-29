@@ -119,6 +119,24 @@ def _clean_address(addr):
     return {k: v for k, v in addr.items() if k not in _ADDRESS_PARTS}
 
 
+def split_street_lines(content):
+    """Move the second line of a street address to its own part.
+
+    Contacts edited on Apple devices have both lines in streetAddress. Returns
+    the same object if there is nothing to split.
+    """
+    old = content.get('addresses', [])
+    new = [_split_street(a) for a in old]
+    return content if new == old else {**content, 'addresses': new}
+
+
+def _split_street(addr):
+    lines = [s.strip() for s in addr.get('streetAddress', '').split('\n')]
+    if len(lines) != 2 or not all(lines) or addr.get('extendedAddress', '').strip():
+        return addr
+    return {**addr, 'streetAddress': lines[0], 'extendedAddress': lines[1]}
+
+
 def _words(text):
     return set(re.findall(r'\w+', text.casefold()))
 
