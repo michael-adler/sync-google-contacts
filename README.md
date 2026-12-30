@@ -240,10 +240,6 @@ was not previously synchronized would be duplicated.
   to different fields are all kept. Changes to the same list, such as phone
   numbers, are combined. For names, birthdays, genders, notes and photos, the
   version in the most recently modified contact is kept.
-- Contacts edited on Apple devices may have both lines of a street address in the
-  first line's field. When a new or changed contact has exactly two lines and
-  the second line's field is blank, the second line is moved to its own field
-  in all accounts, including the one that was edited.
 - Photos that already differed when first seen are left alone until one of them
   is changed or removed. That change is then replicated.
 - If a contact was replicated and has been newly added to a private group,

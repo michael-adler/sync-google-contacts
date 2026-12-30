@@ -12,7 +12,7 @@ from unittest import mock
 from contacts_sync import cli, storage
 from contacts_sync.account import Account, time_key
 from contacts_sync.errors import ContactRejected, SyncError
-from contacts_sync.fields import get_content, get_tags, make_tag, split_street_lines
+from contacts_sync.fields import get_content, get_tags, make_tag
 from contacts_sync.people_api import DryRunApi
 from contacts_sync.state import State
 from contacts_sync.sync import synchronize
@@ -138,66 +138,6 @@ class SyncTest(unittest.TestCase):
         # Partly parsed. Never send both.
         self.assertEqual(clean(formattedValue='By the sea\nUSA', country='USA'),
                          {'formattedValue': 'By the sea\nUSA'})
-
-    # Street addresses with two lines, as written by Apple devices
-
-    JOINED = {'streetAddress': 'Elm House\n1 Main', 'city': 'X', 'type': 'home'}
-    SPLIT = dict(JOINED, streetAddress='Elm House', extendedAddress='1 Main')
-
-    def check_addresses(self, *expected):
-        for api in (self.a, self.b):
-            found = [{k: v for k, v in i.items() if k != 'formattedValue'}
-                     for i in api.named('Ann')['addresses']]
-            self.assertCountEqual(found, expected)
-
-    def test_split_street_lines(self):
-        def split(**address):
-            return split_street_lines({'addresses': [address]})['addresses'][0]
-        self.assertEqual(split(streetAddress='a\nb'),
-                         {'streetAddress': 'a', 'extendedAddress': 'b'})
-        for address in ({'streetAddress': 'a'}, {'streetAddress': 'a\nb\nc'},
-                        {'streetAddress': 'a\n'}, {'city': 'X'},
-                        {'streetAddress': 'a\nb', 'extendedAddress': 'c'}):
-            self.assertEqual(split(**address), address)
-
-    def test_street_lines_of_edited_contact_are_split(self):
-        ra, rb = self.shared_contact(addresses=[self.SPLIT])
-        self.a.user_edit(ra, addresses=[dict(self.JOINED, city='Y')])
-        self.assertEqual(self.settle(), [('update', ra, ['addresses']),
-                                         ('update', rb, ['addresses'])])
-        self.check_addresses(dict(self.SPLIT, city='Y'))
-
-    def test_street_lines_of_new_contact_are_split(self):
-        self.a.user_add('Ann', addresses=[self.JOINED])
-        self.settle()
-        self.check_addresses(self.SPLIT)
-
-    def test_joining_street_lines_is_only_corrected_in_that_account(self):
-        ra, rb = self.shared_contact(addresses=[self.SPLIT])
-        self.a.user_edit(ra, addresses=[self.JOINED])
-        self.assertEqual(self.settle(), [('update', ra, ['addresses'])])
-        self.check_addresses(self.SPLIT)
-
-    def synchronized_joined(self):
-        """Both accounts have the joined lines, from before they were split."""
-        with mock.patch('contacts_sync.plan.split_street_lines', lambda content: content):
-            return self.shared_contact(addresses=[self.JOINED])
-
-    def test_street_lines_are_split_only_when_contact_changes(self):
-        ra, rb = self.synchronized_joined()
-        self.assertEqual(self.sync(), [])
-        self.a.user_edit(ra, phoneNumbers=[phone('1')])
-        self.assertEqual(self.settle(), [('update', ra, ['addresses']),
-                                         ('update', rb, ['addresses', 'phoneNumbers'])])
-        self.check_addresses(self.SPLIT)
-
-    def test_splitting_street_lines_does_not_conflict_with_an_edit(self):
-        ra, rb = self.synchronized_joined()
-        new = {'streetAddress': '2 Oak', 'city': 'Z', 'type': 'home'}
-        self.b.user_edit(rb, addresses=[new])
-        self.a.user_edit(ra, phoneNumbers=[phone('1')])
-        self.settle()
-        self.check_addresses(new)
 
     # Conflicts
 
